@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# This script builds  library dependencies of OpenSCAD for Mac OS X using Homebrew.
+# This script builds library dependencies of OpenSCAD for Mac OS X using Homebrew.
 # 
 # This script must be run from the OpenSCAD source root directory
 #
@@ -20,7 +20,7 @@ log()
   echo "$(date):" "$@"
 }
 
-if [ ! -f $OPENSCADDIR/openscad.qrc ]; then
+if [ ! -f $OPENSCADDIR/openscad.appdata.xml.in ]; then
   echo "Must be run from the OpenSCAD source root directory"
   exit 0
 fi

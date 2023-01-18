@@ -23,6 +23,11 @@ elif [[ "$DIST" == "focal" ]]; then
     LIB3MF_REPO="https://download.opensuse.org/repositories/home:/t-paul:/lib3mf/xUbuntu_20.04/"
     LIBCGAL_REPO="https://download.opensuse.org/repositories/home:/t-paul:/cgal/xUbuntu_20.04/"
 
+elif [[ "$DIST" == "kinetic" ]]; then
+
+    LIB3MF_REPO="https://download.opensuse.org/repositories/home:/t-paul:/lib3mf/xUbuntu_22.04/"
+    LIBCGAL_REPO="https://download.opensuse.org/repositories/home:/t-paul:/cgal/xUbuntu_22.04/"
+
 else
 
     echo "ERROR: unhandled DIST: $DIST"
@@ -32,7 +37,7 @@ fi
 
 echo "Selected distribution: $DIST"
 
-wget -qO - http://files.openscad.org/OBS-Repository-Key.pub | sudo apt-key add -
+wget -qO - https://files.openscad.org/OBS-Repository-Key.pub | sudo apt-key add -
 echo yes | sudo add-apt-repository "deb $LIB3MF_REPO ./"
 echo yes | sudo add-apt-repository "deb $LIBCGAL_REPO ./"
 sudo apt-get update -qq

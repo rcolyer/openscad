@@ -7,22 +7,33 @@
 # LIB3MF_LIBDIR
 # LIB3MF_INCLUDE_DIRS
 # LIB3MF_LIBRARIES
-# 
+#
 
 # Don't specify REQUIRED here in case pkg-config fails.
 # We still fall back to the rest of detection code here.
 # Travis CI Ubuntu Trusty environment has some issue with pkg-config
 # not finding the version.
-find_package(PkgConfig REQUIRED QUIET)
-pkg_check_modules(PC_LIB3MF lib3MF)
+if (Lib3MF_FIND_QUIETLY)
+  set(_quiet_arg QUIET)
+endif()
+
+find_package(PkgConfig REQUIRED ${_quiet_arg})
+pkg_check_modules(PC_LIB3MF lib3MF ${_quiet_arg})
+
+# Check for 2.0 version pc file if 1.0 was not found.
+if (NOT PC_LIB3MF_FOUND)
+  pkg_check_modules(PC_LIB3MF lib3mf ${_quiet_arg})
+endif()
+
 set(LIB3MF_VERSION ${PC_LIB3MF_VERSION})
+set(LIB3MF_FOUND ${PC_LIB3MF_FOUND})
 
 find_path(LIB3MF_INCLUDE_DIRS
-    NAMES Model/COM/NMR_DLLInterfaces.h
+    NAMES Model/COM/NMR_DLLInterfaces.h lib3mf_implicit.hpp
     HINTS $ENV{LIB3MF_INCLUDEDIR}
           ${PC_LIB3MF_INCLUDEDIR}
           ${PC_LIB3MF_INCLUDE_DIRS}
-    PATH_SUFFIXES lib3mf
+    PATH_SUFFIXES lib3mf Bindings/Cpp
 )
 
 find_library(LIB3MF_LIBRARIES
@@ -41,7 +52,7 @@ set(LIB3MF_LIB "3MF")
 set(LIB3MF_API "API 1.x")
 
 # some distribution packages are missing version information for 2.0
-if (LIB3MF_VERSION STREQUAL "" AND LIB3MF_FOUND)
+if ("${LIB3MF_VERSION}" STREQUAL "" AND LIB3MF_FOUND)
   if (EXISTS "/usr/include/lib3mf" AND EXISTS "/usr/include/lib3mf/lib3mf_implicit.hpp")
     set(LIB3MF_VERSION "2.0.0")
   endif()
@@ -86,7 +97,7 @@ if (NOT "${LIB3MF_LIBRARIES}" STREQUAL "")
   find_library(LIBZ_LIBRARY NAMES z)
   find_library(LIBZIP_LIBRARY NAMES zip)
   set(LIB3MF_LIBRARIES "${LIB3MF_LIBRARIES}" "${LIBZIP_LIBRARY}" "${LIBZ_LIBRARY}")
-  set(LIB3MF_CFLAGS "-D__GCC -DENABLE_LIB3MF")
+  set(LIB3MF_DEFINITIONS "__GCC" "ENABLE_LIB3MF")
   set(LIB3MF_FOUND TRUE)
 else()
   set(LIB3MF_API "disabled")
