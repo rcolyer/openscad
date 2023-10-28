@@ -11,7 +11,7 @@ endif()
 cmake_policy(SET CMP0057 NEW) # Interpret IN_LIST
 cmake_policy(SET CMP0070 NEW) # Allow relative paths for file(GENERATE ...)
 
-enable_testing()
+option(USE_IMAGE_COMPARE_PY "Use built-in image_compare.py" ON)
 
 # Use variables for common paths, to reduce line lengths.
 
@@ -44,7 +44,7 @@ set_directory_properties(PROPERTIES TEST_INCLUDE_FILES "${CCSD}/EnforceConfig.cm
 
 # MCAD
 if(NOT EXISTS ${LIBRARIES_DIR}/MCAD/__init__.py)
-  message(FATAL_ERROR "MCAD not found. You can install from the OpenSCAD root as follows: \n  git submodule update --init")
+  message(FATAL_ERROR "MCAD not found. You can install from the OpenSCAD root as follows: \n  git submodule update --init --recursive")
 endif()
 list(APPEND CTEST_ENVIRONMENT "OPENSCADPATH=${LIBRARIES_DIR}")
 
@@ -52,54 +52,106 @@ find_package(PythonInterp 3.4 REQUIRED)
 
 # Image comparison - expected test image vs actual generated image
 
-# Imagemagick
-find_package(ImageMagick COMPONENTS convert)
-if (ImageMagick_convert_FOUND)
-  message(STATUS "ImageMagick convert executable found: " ${ImageMagick_convert_EXECUTABLE})
-  set(IMAGE_COMPARE_EXE ${ImageMagick_convert_EXECUTABLE})
-else()
-  message(STATUS "Couldn't find imagemagick 'convert' program")
-  set(DIFFPNG 1)
-endif()
-
-if (ImageMagick_convert_FOUND)
-  if ("${ImageMagick_VERSION_STRING}" VERSION_LESS "6.5.9.4")
-    message(STATUS "ImageMagick version less than 6.5.9.4, cannot use -morphology comparison")
-    message(STATUS "ImageMagick Using older image comparison method")
-    set(COMPARATOR "--comparator=old")
-  endif()
-
-  execute_process(COMMAND ${IMAGE_COMPARE_EXE} --version OUTPUT_VARIABLE IM_OUT)
-  if (${IM_OUT} MATCHES "OpenMP")
-    # http://www.daniloaz.com/en/617/systems/high-cpu-load-when-converting-images-with-imagemagick
-    message(STATUS "ImageMagick: OpenMP bug workaround - setting MAGICK_THREAD_LIMIT=1")
-    list(APPEND CTEST_ENVIRONMENT "MAGICK_THREAD_LIMIT=1")
-  endif()
-
-  message(STATUS "Comparing magicktest1.png with magicktest2.png")
-  set(IM_TEST_FILES "${CCSD}/magicktest1.png" "${CCSD}/magicktest2.png")
-  set(COMPARE_ARGS ${IMAGE_COMPARE_EXE} ${IM_TEST_FILES} -alpha On -compose difference -composite -threshold 8% -morphology Erode Square -format %[fx:w*h*mean] info:)
-  # compare arguments taken from test_cmdline_tool.py
-  execute_process(COMMAND ${COMPARE_ARGS} RESULT_VARIABLE IM_RESULT OUTPUT_VARIABLE IM_OUT)
-  if (IM_RESULT)
-    message(STATUS "ImageMagick failed to run")
-    message(STATUS "Using alternative image comparison")
-    set(DIFFPNG 1)
-  elif (${IM_OUT} STREQUAL "0")
-     message(STATUS "magicktest1.png and magicktest2.png were incorrectly detected as identical")
-     message(STATUS "Using alternative image comparison")
-     set(DIFFPNG 1)
+if(USE_IMAGE_COMPARE_PY)
+  set(VENV_DIR "${CCBD}/venv")
+  message(STATUS "Preparing image_compare.py for test suite image comparison")
+  if(WIN32)
+    set(IMAGE_COMPARE_EXE "${VENV_DIR}/Scripts/python.exe")
   else()
-    message(STATUS "ImageMagick OK: Detected pixel difference of ${IM_OUT}")
+    set(IMAGE_COMPARE_EXE "${VENV_DIR}/bin/python")
   endif()
-endif()
+  if(EXISTS "${IMAGE_COMPARE_EXE}")
+    message(STATUS "venv found, testing libraries")
+    execute_process(
+      COMMAND "${IMAGE_COMPARE_EXE}" "${CCSD}/image_compare.py" "--status"
+      WORKING_DIRECTORY "${CCSD}" ERROR_QUIET RESULT_VARIABLE ret)
+    if(ret AND NOT ret EQUAL 0)
+      message(STATUS "venv libraries incomplete")
+      set(BUILD_VENV TRUE)
+    else()
+      message(STATUS "venv libraries complete")
+      set(BUILD_VENV FALSE)
+    endif()
+  else()
+    message(STATUS "venv not found")
+    set(BUILD_VENV TRUE)
+  endif()
+  if(BUILD_VENV)
+    message(STATUS "Setting up testing venv for image comparison")
+    find_package(Python3 COMPONENTS Interpreter)
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" "-m" "venv" "venv" "--without-pip"
+      WORKING_DIRECTORY "${CCBD}")
+    execute_process(
+      COMMAND "${IMAGE_COMPARE_EXE}" "-m" "ensurepip"
+      WORKING_DIRECTORY "${CCBD}")
+    # Tying Pillow to 9.5.0 as we're unable to download wheels for Pillow 10 under Windows.
+    # This may be a temporary issue and we should be able to revert this once wheels
+    # are generally available.
+    execute_process(
+      COMMAND "${IMAGE_COMPARE_EXE}" "-m" "pip" "install" "numpy" "Pillow==9.5.0"
+      WORKING_DIRECTORY "${CCBD}")
+  endif()
+  set(COMPARATOR "--comparator=image_compare")
+  if(BUILD_VENV)
+    execute_process(
+      COMMAND "${IMAGE_COMPARE_EXE}" "${CCSD}/image_compare.py" "--status"
+      WORKING_DIRECTORY "${CCSD}" RESULT_VARIABLE ret)
+    if(ret AND NOT ret EQUAL 0)
+      message(WARNING "Failed to setup the test suite venv for ${IMAGE_COMPARE_EXE}  See doc/testing.txt for dependency information.")
+    else()
+      message(STATUS "venv setup for ${IMAGE_COMPARE_EXE}")
+    endif()
+  else()
+    message(STATUS "venv already setup for ${IMAGE_COMPARE_EXE}")
+  endif()
+else()
+  # Imagemagick
+  find_package(ImageMagick COMPONENTS convert)
+  if(ImageMagick_convert_FOUND)
+    message(STATUS "ImageMagick convert executable found: " ${ImageMagick_convert_EXECUTABLE})
+    set(IMAGE_COMPARE_EXE ${ImageMagick_convert_EXECUTABLE})
+    if ("${ImageMagick_VERSION_STRING}" VERSION_LESS "6.5.9.4")
+      message(STATUS "ImageMagick version less than 6.5.9.4, cannot use -morphology comparison")
+      message(STATUS "ImageMagick Using older image comparison method")
+      set(COMPARATOR "--comparator=old")
+    endif()
 
-if (${DIFFPNG})
-  set(IMAGE_COMPARE_EXE ${CCBD}/diffpng)
-  set(COMPARATOR "--comparator=diffpng")
-  add_executable(diffpng diffpng.cpp ${CSD}/src/ext/lodepng/lodepng.cpp)
-  target_include_directories(diffpng PRIVATE ${CSD}/src/ext/lodepng)
-  message(STATUS "using diffpng for image comparison")
+    execute_process(COMMAND ${IMAGE_COMPARE_EXE} --version OUTPUT_VARIABLE IM_OUT)
+    if (${IM_OUT} MATCHES "OpenMP")
+      # http://www.daniloaz.com/en/617/systems/high-cpu-load-when-converting-images-with-imagemagick
+      message(STATUS "ImageMagick: OpenMP bug workaround - setting MAGICK_THREAD_LIMIT=1")
+      list(APPEND CTEST_ENVIRONMENT "MAGICK_THREAD_LIMIT=1")
+    endif()
+
+    message(STATUS "Comparing magicktest1.png with magicktest2.png")
+    set(IM_TEST_FILES "${CCSD}/magicktest1.png" "${CCSD}/magicktest2.png")
+    set(COMPARE_ARGS ${IMAGE_COMPARE_EXE} ${IM_TEST_FILES} -alpha On -compose difference -composite -threshold 8% -morphology Erode Square -format %[fx:w*h*mean] info:)
+    # compare arguments taken from test_cmdline_tool.py
+    message(STATUS "Running ImageMagick compare: ${COMPARE_ARGS}")
+    execute_process(COMMAND ${COMPARE_ARGS} RESULT_VARIABLE IM_RESULT OUTPUT_VARIABLE IM_OUT)
+    if (IM_RESULT)
+      message(STATUS "ImageMagick failed to run")
+      message(STATUS "Using alternative image comparison")
+      set(DIFFPNG 1)
+    elif (${IM_OUT} STREQUAL "0")
+       message(STATUS "magicktest1.png and magicktest2.png were incorrectly detected as identical")
+       message(STATUS "Using alternative image comparison")
+       set(DIFFPNG 1)
+    else()
+      message(STATUS "ImageMagick OK: Detected pixel difference of ${IM_OUT}")
+    endif()
+  else()
+    message(STATUS "Couldn't find imagemagick 'convert' program")
+    set(DIFFPNG 1)
+  endif()
+  if (${DIFFPNG})
+    set(IMAGE_COMPARE_EXE ${CCBD}/diffpng)
+    set(COMPARATOR "--comparator=diffpng")
+    add_executable(diffpng diffpng.cpp ${CSD}/src/ext/lodepng/lodepng.cpp)
+    target_include_directories(diffpng PRIVATE ${CSD}/src/ext/lodepng)
+    message(STATUS "using diffpng for image comparison")
+  endif()
 endif()
 
 find_package(Lib3MF QUIET)
@@ -295,13 +347,25 @@ function(add_cmdline_test TESTCMD_BASENAME)
       set(EXPERIMENTAL_OPTION ${EXPERIMENTAL_OPTION} "--enable=roof" "--enable=lazy-union" "--enable=textmetrics" "--enable=import-function")
     endif()
 
+    # Enable manifold for all tests except those marked as skipped
+    if (ENABLE_MANIFOLD
+        AND NOT SCADFILE IN_LIST SCADFILES_WITH_DIFFERENT_MANIFOLD_EXPECTATIONS
+        AND NOT SCADFILE IN_LIST SCADFILES_FAILING_WITH_MANIFOLD
+        AND NOT TEST_FULLNAME IN_LIST TESTS_FAILING_WITH_MANIFOLD
+        AND NOT TESTCMD_BASENAME MATCHES "^(stlexport|objexport)$"
+        AND NOT TESTCMD_BASENAME MATCHES "^openscad-viewoptions-.*"
+        AND NOT TESTCMD_BASENAME MATCHES "^fastcsg-.*"
+        AND NOT TESTCMD_BASENAME MATCHES "^remesh-.*")
+      set(EXPERIMENTAL_OPTION ${EXPERIMENTAL_OPTION} "--enable=manifold")
+    endif()
+    
     # Enable fast-csg for all tests but those that have different expectations or fail for other reasons.
     if (NOT SCADFILE IN_LIST SCADFILES_WITH_DIFFERENT_FAST_CSG_EXPECTATIONS
         AND NOT SCADFILE IN_LIST SCADFILES_FAILING_WITH_FAST_CSG
         AND NOT TEST_FULLNAME IN_LIST TESTS_FAILING_WITH_FAST_CSG)
-      set(EXPERIMENTAL_OPTION ${EXPERIMENTAL_OPTION} "--enable=fast-csg" "--enable=fast-csg-remesh")
-      if (NOT SCADFILE IN_LIST FAST_CSG_TRUST_FAILING_SCADFILES)
-        set(EXPERIMENTAL_OPTION ${EXPERIMENTAL_OPTION} "--enable=fast-csg-trust-corefinement")
+      set(EXPERIMENTAL_OPTION ${EXPERIMENTAL_OPTION} "--enable=fast-csg")
+      if (SCADFILE IN_LIST FAST_CSG_SAFER_NEEDED)
+        set(EXPERIMENTAL_OPTION ${EXPERIMENTAL_OPTION} "--enable=fast-csg-safer")
       endif()
     endif()
 
@@ -436,7 +500,7 @@ set(UPLOADARG "")
 if ($ENV{OPENSCAD_UPLOAD_TESTS})
   set(UPLOADARG "--upload")
 endif()
-configure_file(${CCSD}/CTestCustom.template ${CCBD}/CTestCustom.cmake @ONLY)
+configure_file(${CCSD}/CTestCustom.template ${CBD}/CTestCustom.cmake @ONLY)
 
 # generate a very large scad file which we would rather not commit to the source tree
 # this is for stress-testing the parser
@@ -657,6 +721,8 @@ list(APPEND CGALSTLSANITYTEST_FILES ${TEST_SCAD_DIR}/misc/normal-nan.scad)
 list(APPEND EXPORT_STL_TEST_FILES ${TEST_SCAD_DIR}/stl/stl-export.scad)
 
 list(APPEND EXPORT_OBJ_TEST_FILES ${TEST_SCAD_DIR}/obj/obj-export.scad)
+list(APPEND EXPORT_OBJ_TEST_FILES ${TEST_SCAD_DIR}/obj/obj-import-export_dodecahedron.scad)
+list(APPEND EXPORT_OBJ_TEST_FILES ${TEST_SCAD_DIR}/obj/obj-import-export_cube.scad)
 
 list(APPEND EXPORT_3MF_TEST_FILES ${TEST_SCAD_DIR}/3mf/3mf-export.scad)
 
@@ -765,21 +831,11 @@ list(APPEND SCADFILES_FAILING_WITH_FAST_CSG
   # Needs investigation:
   ${TEST_SCAD_DIR}/3D/issues/issue1246.scad
 )
-list(APPEND FAST_CSG_TRUST_FAILING_SCADFILES
+list(APPEND FAST_CSG_SAFER_NEEDED
   ${TEST_SCAD_DIR}/3D/features/edge-cases.scad
 )
 
-# Tests for which fast-csg works but produces different expectation files.
-# These tests are run twice (w/ and without fast-csg).
-list(APPEND SCADFILES_WITH_DIFFERENT_FAST_CSG_EXPECTATIONS
-  # This one no longer crashes, yay!
-  ${TEST_SCAD_DIR}/bugs/issue1455.scad
-  # These are less broken than before:
-  ${TEST_SCAD_DIR}/bugs/issue791.scad
-  ${TEST_SCAD_DIR}/3D/issues/issue1138.scad
-  ${TEST_SCAD_DIR}/3D/issues/issue1137.scad
-
-  # No more green faces from differences.
+list(APPEND SCADFILES_WITH_GREEN_FACES
   ${EXAMPLES_DIR}/Basics/CSG-modules.scad
   ${EXAMPLES_DIR}/Basics/CSG.scad
   ${EXAMPLES_DIR}/Basics/logo.scad
@@ -792,7 +848,6 @@ list(APPEND SCADFILES_WITH_DIFFERENT_FAST_CSG_EXPECTATIONS
   ${EXAMPLES_DIR}/Old/example012.scad
   ${EXAMPLES_DIR}/Old/example016.scad
   ${EXAMPLES_DIR}/Old/example024.scad
-  ${TEST_SCAD_DIR}/2D/features/highlight-modifier-2d.scad
   ${TEST_SCAD_DIR}/3D/features/difference-tests.scad
   ${TEST_SCAD_DIR}/3D/features/highlight-modifier.scad
   ${TEST_SCAD_DIR}/3D/features/highlight-modifier2.scad
@@ -814,8 +869,53 @@ list(APPEND SCADFILES_WITH_DIFFERENT_FAST_CSG_EXPECTATIONS
   ${TEST_SCAD_DIR}/misc/let-module-tests.scad
   ${TEST_SCAD_DIR}/misc/rotate_extrude-hole.scad
   ${TEST_SCAD_DIR}/misc/rotate-empty-bbox.scad
+)
+
+# Tests for which fast-csg works but produces different expectation files.
+# These tests are run twice (w/ and without fast-csg).
+list(APPEND SCADFILES_WITH_DIFFERENT_FAST_CSG_EXPECTATIONS
+  # No more green faces from differences.
+  ${SCADFILES_WITH_GREEN_FACES}
+
+  # This one no longer crashes, yay!
+  ${TEST_SCAD_DIR}/bugs/issue1455.scad
+  # These are less broken than before:
+  ${TEST_SCAD_DIR}/bugs/issue791.scad
+  ${TEST_SCAD_DIR}/3D/issues/issue1138.scad
+  ${TEST_SCAD_DIR}/3D/issues/issue1137.scad
+
   # Less broken and no green faces
   ${TEST_SCAD_DIR}/3D/features/polyhedron-tests.scad
+
+  # Misc
+  ${TEST_SCAD_DIR}/2D/features/highlight-modifier-2d.scad
+)
+
+list(APPEND SCADFILES_WITH_DIFFERENT_MANIFOLD_EXPECTATIONS
+  # No more green faces from differences.
+  ${SCADFILES_WITH_GREEN_FACES}
+
+  # Different vertex order
+  ${TEST_SCAD_DIR}/3mf/3mf-export.scad
+)
+
+list(APPEND SCADFILES_FAILING_WITH_MANIFOLD
+  # Crashes with Input mesh not closed! / NoManifold
+  ${TEST_SCAD_DIR}/3D/features/polyhedron-tests.scad
+  ${TEST_SCAD_DIR}/3D/issues/issue1137.scad
+
+  # Resize issues!
+  ${TEST_SCAD_DIR}/3D/features/resize-convexity-tests.scad
+  ${TEST_SCAD_DIR}/3D/features/resize-tests.scad
+
+  # Misc
+  ${TEST_SCAD_DIR}/misc/normal-nan.scad
+)
+
+list(APPEND TESTS_FAILING_WITH_MANIFOLD
+  # Need to flip faces if transform determinant is < 0
+  cgalstlcgalpngtest_mirror-tests
+  cgalbinstlcgalpngtest_mirror-tests
 )
 
 ###################################
@@ -1074,7 +1174,8 @@ add_cmdline_test(lazyunion-offpngtest  SCRIPT ${EX_IM_PNGTEST_PY} SUFFIX png FIL
 add_cmdline_test(lazyunion-dxfpngtest  SCRIPT ${EX_IM_PNGTEST_PY} SUFFIX png FILES ${LAZYUNION_2D_FILES} EXPECTEDDIR lazyunion-cgalpng     ARGS ${OPENSCAD_ARG} --format=DXF --enable=lazy-union --render=cgal)
 add_cmdline_test(lazyunion-svgpngtest  SCRIPT ${EX_IM_PNGTEST_PY} SUFFIX png FILES ${LAZYUNION_2D_FILES} EXPECTEDDIR lazyunion-cgalpng     ARGS ${OPENSCAD_ARG} --format=SVG --enable=lazy-union --render=cgal)
 
-add_cmdline_test(fastcsg-cgalpng              OPENSCAD SUFFIX png FILES ${SCADFILES_WITH_DIFFERENT_FAST_CSG_EXPECTATIONS} ARGS --enable=fast-csg --enable=fast-csg-remesh --enable=fast-csg-trust-corefinement --render)
+add_cmdline_test(manifold-cgalpng             OPENSCAD SUFFIX png FILES ${SCADFILES_WITH_DIFFERENT_MANIFOLD_EXPECTATIONS} ARGS --enable=manifold --render)
+add_cmdline_test(fastcsg-cgalpng              OPENSCAD SUFFIX png FILES ${SCADFILES_WITH_DIFFERENT_FAST_CSG_EXPECTATIONS} ARGS --enable=fast-csg --render)
 add_cmdline_test(fastcsg-lazyunion-cgalpng    OPENSCAD SUFFIX png FILES ${FASTCSG_LAZYUNION_FILES} ARGS --enable=lazy-union --render)
 add_cmdline_test(fastcsg-lazyunion-amfpngtest SCRIPT ${EX_IM_PNGTEST_PY} SUFFIX png FILES ${FASTCSG_LAZYUNION_FILES} EXPECTEDDIR fastcsg-lazyunion-monotonepngtest ARGS --enable=lazy-union ${OPENSCAD_ARG} --format=AMF)
 add_cmdline_test(fastcsg-lazyunion-3mfpngtest SCRIPT ${EX_IM_PNGTEST_PY} SUFFIX png FILES ${FASTCSG_LAZYUNION_FILES} EXPECTEDDIR fastcsg-lazyunion-monotonepngtest ARGS --enable=lazy-union ${OPENSCAD_ARG} --format=3MF)
@@ -1091,8 +1192,8 @@ list(APPEND FASTCSG_REMESH_FILES
   ${TEST_SCAD_DIR}/experimental/fastcsg-remesh-cube-2.scad
 )
 
-add_cmdline_test(remesh-cgalpng OPENSCAD SUFFIX png FILES ${FASTCSG_REMESH_FILES} ARGS --enable=fast-csg --enable=fast-csg-remesh --enable=fast-csg-trust-corefinement --render)
-add_cmdline_test(remesh-stl     OPENSCAD SUFFIX stl FILES ${FASTCSG_REMESH_FILES} ARGS --enable=sort-stl --enable=fast-csg --enable=fast-csg-remesh-predictibly --enable=fast-csg-trust-corefinement --render)
+add_cmdline_test(remesh-cgalpng OPENSCAD SUFFIX png FILES ${FASTCSG_REMESH_FILES} ARGS --enable=fast-csg --render)
+add_cmdline_test(remesh-stl     OPENSCAD SUFFIX stl FILES ${FASTCSG_REMESH_FILES} ARGS --enable=predictible-output --enable=fast-csg --render)
 
 # Trivial Export/Import files
 # This sanity-checks bidirectional file format import/export
@@ -1109,7 +1210,8 @@ add_cmdline_test(pdfexporttest SCRIPT ${EXPORT_PNGTEST_PY} SUFFIX png FILES ${SC
 
 # Corner-case Export/Import tests
 add_cmdline_test(monotonepngtest OPENSCAD SUFFIX png FILES ${EXPORT3D_CGAL_TEST_FILES} ${EXPORT3D_CGALCGAL_TEST_FILES} ARGS --colorscheme=Monotone --render)
-add_cmdline_test(stlexport             OPENSCAD SUFFIX stl FILES ${EXPORT_STL_TEST_FILES} ARGS --enable=sort-stl --render)
+add_cmdline_test(stlexport             OPENSCAD SUFFIX stl FILES ${EXPORT_STL_TEST_FILES} ARGS --enable=predictible-output --render)
+add_cmdline_test(manifold-stlexport    OPENSCAD SUFFIX stl FILES ${EXPORT_STL_TEST_FILES} ARGS --enable=predictible-output --enable=manifold --render)
 add_cmdline_test(objexport             OPENSCAD SUFFIX obj FILES ${EXPORT_OBJ_TEST_FILES} ARGS --render)
 add_cmdline_test(3mfexport             OPENSCAD ARGS SUFFIX 3mf FILES ${EXPORT_3MF_TEST_FILES})
 
@@ -1205,12 +1307,12 @@ add_cmdline_test(openscad-camvp-override      OPENSCAD FILES ${CAMERA_TEST_VP} S
 
 # View Options tests
 set(VIEW_OPTIONS_TEST "${TEST_SCAD_DIR}/3D/misc/view-options-tests.scad")
-add_cmdline_test(openscad-viewoptions-axes              OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=16,14,13,0,0,0 --viewall --view axes)
-add_cmdline_test(openscad-viewoptions-axes-scales       OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=16,14,13,0,0,0 --viewall --view axes,scales)
-add_cmdline_test(openscad-viewoptions-edges             OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=16,14,13,0,0,0 --viewall --view edges)
-add_cmdline_test(openscad-viewoptions-axes-scales-edges OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=16,14,13,0,0,0 --viewall --view axes,scales,edges)
-add_cmdline_test(openscad-viewoptions-wireframe         OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=16,14,13,0,0,0 --viewall --render --view wireframe)
-add_cmdline_test(openscad-viewoptions-crosshairs        OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=16,14,13,0,0,0 --viewall --render --view crosshairs)
+add_cmdline_test(openscad-viewoptions-axes              OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=80,14,19,0,0,0 --viewall --view axes)
+add_cmdline_test(openscad-viewoptions-axes-scales       OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=80,14,19,0,0,0 --viewall --view axes,scales)
+add_cmdline_test(openscad-viewoptions-edges             OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=80,14,19,0,0,0 --viewall --view edges)
+add_cmdline_test(openscad-viewoptions-axes-scales-edges OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=80,14,19,0,0,0 --viewall --view axes,scales,edges)
+add_cmdline_test(openscad-viewoptions-wireframe         OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=80,14,19,0,0,0 --viewall --render --view wireframe)
+add_cmdline_test(openscad-viewoptions-crosshairs        OPENSCAD FILES ${VIEW_OPTIONS_TEST} SUFFIX png ARGS ${IMGSIZE} --camera=80,14,19,0,0,0 --viewall --render --view crosshairs)
 
 # Colorscheme tests
 set(LOGO_EXAMPLE ${EXAMPLES_DIR}/Basics/logo.scad)
@@ -1222,6 +1324,44 @@ add_cmdline_test(openscad-colorscheme-starnight       OPENSCAD FILES ${LOGO_EXAM
 add_cmdline_test(openscad-colorscheme-monotone        OPENSCAD FILES ${LOGO_EXAMPLE} SUFFIX png ARGS --colorscheme=Monotone)
 add_cmdline_test(openscad-colorscheme-clearsky        OPENSCAD FILES ${LOGO_EXAMPLE} SUFFIX png ARGS --colorscheme=ClearSky)
 add_cmdline_test(openscad-colorscheme-metallic-render OPENSCAD FILES ${CSG_EXAMPLE}  SUFFIX png ARGS --colorscheme=Metallic --render)
+
+
+############################
+# Relative filenames tests #
+############################
+# These tests writing outputs to a relative filename, and verifies that the
+# resulting file is written to the correct location.
+
+function(add_output_file_test TESTCMD_BASENAME)
+  cmake_parse_arguments(TESTCMD "" "FILE;FORMAT" "" ${ARGN})
+
+  add_test(NAME "${TESTCMD_BASENAME}_${TESTCMD_FORMAT}_run" COMMAND ${OPENSCAD_BINPATH} ${TESTCMD_FILE} -o ${TESTCMD_BASENAME}.${TESTCMD_FORMAT})
+  add_test(NAME "${TESTCMD_BASENAME}_${TESTCMD_FORMAT}_check" COMMAND ${CMAKE_COMMAND} -E cat ${TESTCMD_BASENAME}.${TESTCMD_FORMAT})
+  set_tests_properties("${TESTCMD_BASENAME}_${TESTCMD_FORMAT}_check" PROPERTIES DEPENDS "${TESTCMD_BASENAME}_${TESTCMD_FORMAT}_run")
+endfunction()
+
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT stl)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT off)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT wrl)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT amf)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT 3mf)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT csg)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/2D/features/square-tests.scad FORMAT dxf)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/2D/features/square-tests.scad FORMAT svg)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/2D/features/square-tests.scad FORMAT pdf)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT png)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT echo)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT ast)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT term)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT nef3)
+add_output_file_test(relative-output FILE ${TEST_SCAD_DIR}/3D/features/cube-tests.scad FORMAT nefdbg)
+
+# Disable tests failing due to https://github.com/openscad/openscad/issues/4632
+set_tests_properties(
+  relative-output_csg_check
+  relative-output_ast_check
+  PROPERTIES DISABLED TRUE
+)
 
 ###################################
 # Disable Tests with Known Issues #
@@ -1282,6 +1422,11 @@ set_tests_properties(
   cgalpngtest_import-empty-tests
   cgalpngtest_empty-shape-tests
   csgpngtest_issue1258
+
+  # OpenCSG z fighting https://github.com/openscad/openscad/issues/4595
+  openscad-viewoptions-edges_view-options-tests
+  openscad-viewoptions-axes-scales-edges_view-options-tests
+
   PROPERTIES DISABLED TRUE
 )
 
@@ -1323,9 +1468,10 @@ list(APPEND NEF3_BROKEN_TESTS
 if(APPLE)
   set_tests_properties(
     ${NEF3_BROKEN_TESTS}
-    # Z issues specific to edge shader
-    openscad-viewoptions-edges_view-options-tests
-    openscad-viewoptions-axes-scales-edges_view-options-tests
+    # issue3158 test failing on macos, see: https://github.com/openscad/openscad/issues/4509
+    opencsgtest_issue3158
+    # On macOS, GL_POINTS are sometimes circular even though GL_POINT_SMOOTH is disabled
+    openscad-viewoptions-wireframe_view-options-tests
     PROPERTIES DISABLED TRUE
   )
 elseif(UNIX)
@@ -1335,9 +1481,6 @@ elseif(UNIX)
   )
 elseif(WIN32 OR MXECROSS)
   set_tests_properties(
-    # Z issues specific to edge shader
-    openscad-viewoptions-edges_view-options-tests
-    openscad-viewoptions-axes-scales-edges_view-options-tests
     # Known UTF-8 issue on Windows
     openscad-nonascii_sfære
     # requires `gs` tool
@@ -1372,6 +1515,7 @@ if(MXECROSS AND EXPERIMENTAL)
     DESTINATION tests-build
     USE_SOURCE_PERMISSIONS
     COMPONENT Tests
+    PATTERN "venv" EXCLUDE
     PATTERN "CMakeFiles" EXCLUDE
     PATTERN "CMakeLists.txt" EXCLUDE
     PATTERN "cmake_install.cmake" EXCLUDE

@@ -30,6 +30,10 @@
 #include <ciso646> // C alternative tokens (xor)
 #include <algorithm>
 #include "boost-utils.h"
+#ifdef ENABLE_MANIFOLD
+#include "ManifoldGeometry.h"
+#include "manifoldutils.h"
+#endif
 
 #include <CGAL/convex_hull_2.h>
 #include <CGAL/Point_2.h>
@@ -63,6 +67,11 @@ shared_ptr<const Geometry> GeometryEvaluator::evaluateGeometry(const AbstractNod
     if (dynamic_pointer_cast<const CGALHybridPolyhedron>(this->root)) {
       this->root = CGALUtils::getGeometryAsPolySet(this->root);
     }
+#ifdef ENABLE_MANIFOLD
+    if (dynamic_pointer_cast<const ManifoldGeometry>(this->root)) {
+      this->root = CGALUtils::getGeometryAsPolySet(this->root);
+    }
+#endif
 
     if (!allownef) {
       // We cannot render concave polygons, so tessellate any 3D PolySets
@@ -156,11 +165,21 @@ GeometryEvaluator::ResultObject GeometryEvaluator::applyToChildren3D(const Abstr
     }
     if (actualchildren.empty()) return {};
     if (actualchildren.size() == 1) return {actualchildren.front().second};
+#ifdef ENABLE_MANIFOLD
+    if (Feature::ExperimentalManifold.is_enabled()) {
+      return {ManifoldUtils::applyOperator3DManifold(actualchildren, op)};
+    }
+#endif
     return {CGALUtils::applyUnion3D(actualchildren.begin(), actualchildren.end())};
     break;
   }
   default:
   {
+#ifdef ENABLE_MANIFOLD
+    if (Feature::ExperimentalManifold.is_enabled()) {
+      return {ManifoldUtils::applyOperator3DManifold(children, op)};
+    }
+#endif
     return {CGALUtils::applyOperator3D(children, op)};
     break;
   }
@@ -204,7 +223,7 @@ Polygon2d *GeometryEvaluator::applyHull2D(const AbstractNode& node)
       }
       geometry->addOutline(outline);
     } catch (const CGAL::Failure_exception& e) {
-      LOG(message_group::Warning, Location::NONE, "", "GeometryEvaluator::applyHull2D() during CGAL::convex_hull_2(): %1$s", e.what());
+      LOG(message_group::Warning, "GeometryEvaluator::applyHull2D() during CGAL::convex_hull_2(): %1$s", e.what());
     }
   }
   return geometry;
@@ -304,7 +323,7 @@ void GeometryEvaluator::smartCacheInsert(const AbstractNode& node,
   } else {
     if (!GeometryCache::instance()->contains(key)) {
       if (!GeometryCache::instance()->insert(key, geom)) {
-        LOG(message_group::Warning, Location::NONE, "", "GeometryEvaluator: Node didn't fit into cache.");
+        LOG(message_group::Warning, "GeometryEvaluator: Node didn't fit into cache.");
       }
     }
   }
@@ -396,7 +415,7 @@ Polygon2d *GeometryEvaluator::applyToChildren2D(const AbstractNode& node, OpenSC
     clipType = ClipperLib::ctDifference;
     break;
   default:
-    LOG(message_group::Error, Location::NONE, "", "Unknown boolean operation %1$d", int(op));
+    LOG(message_group::Error, "Unknown boolean operation %1$d", int(op));
     return nullptr;
     break;
   }
@@ -802,19 +821,19 @@ static void add_slice(PolySet *ps, const Polygon2d& poly,
         //Vector2d mid_prev = trans3 * (prev1 +curr1+curr2)/4;
         Vector2d mid = trans_mid * (o.vertices[(i - 1) % o.vertices.size()] + o.vertices[i % o.vertices.size()]) / 2;
         double h_mid = (h1 + h2) / 2;
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(prev1[0], prev1[1], h1);
         ps->insert_vertex(mid[0],   mid[1], h_mid);
         ps->insert_vertex(curr1[0], curr1[1], h1);
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(curr1[0], curr1[1], h1);
         ps->insert_vertex(mid[0],   mid[1], h_mid);
         ps->insert_vertex(curr2[0], curr2[1], h2);
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(curr2[0], curr2[1], h2);
         ps->insert_vertex(mid[0],   mid[1], h_mid);
         ps->insert_vertex(prev2[0], prev2[1], h2);
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(prev2[0], prev2[1], h2);
         ps->insert_vertex(mid[0],   mid[1], h_mid);
         ps->insert_vertex(prev1[0], prev1[1], h1);
@@ -823,23 +842,23 @@ static void add_slice(PolySet *ps, const Polygon2d& poly,
       // Split along shortest diagonal,
       // unless at top for a 0-scaled axis (which can create 0 thickness "ears")
       if (splitfirst xor any_zero) {
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(prev1[0], prev1[1], h1);
         ps->insert_vertex(curr2[0], curr2[1], h2);
         ps->insert_vertex(curr1[0], curr1[1], h1);
         if (!any_zero || (any_non_zero && prev2 != curr2)) {
-          ps->append_poly();
+          ps->append_poly(3);
           ps->insert_vertex(curr2[0], curr2[1], h2);
           ps->insert_vertex(prev1[0], prev1[1], h1);
           ps->insert_vertex(prev2[0], prev2[1], h2);
         }
       } else {
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(prev1[0], prev1[1], h1);
         ps->insert_vertex(prev2[0], prev2[1], h2);
         ps->insert_vertex(curr1[0], curr1[1], h1);
         if (!any_zero || (any_non_zero && prev2 != curr2)) {
-          ps->append_poly();
+          ps->append_poly(3);
           ps->insert_vertex(prev2[0], prev2[1], h2);
           ps->insert_vertex(curr2[0], curr2[1], h2);
           ps->insert_vertex(curr1[0], curr1[1], h1);
@@ -1246,15 +1265,16 @@ static Geometry *rotatePolygon(const RotateExtrudeNode& node, const Polygon2d& p
     for (const auto& v : o.vertices) {
       min_x = fmin(min_x, v[0]);
       max_x = fmax(max_x, v[0]);
-
-      if ((max_x - min_x) > max_x && (max_x - min_x) > fabs(min_x)) {
-        LOG(message_group::Error, Location::NONE, "", "all points for rotate_extrude() must have the same X coordinate sign (range is %1$.2f -> %2$.2f)", min_x, max_x);
-        delete ps;
-        return nullptr;
-      }
     }
   }
-  fragments = (unsigned int)fmax(Calc::get_fragments_from_r(max_x - min_x, node.fn, node.fs, node.fa) * std::abs(node.angle) / 360, 1);
+
+  if ((max_x - min_x) > max_x && (max_x - min_x) > fabs(min_x)) {
+    LOG(message_group::Error, "all points for rotate_extrude() must have the same X coordinate sign (range is %1$.2f -> %2$.2f)", min_x, max_x);
+    delete ps;
+    return nullptr;
+  }
+
+  fragments = (unsigned int)std::ceil(fmax(Calc::get_fragments_from_r(max_x - min_x, node.fn, node.fs, node.fa) * std::abs(node.angle) / 360, 1));
 
   bool flip_faces = (min_x >= 0 && node.angle > 0 && node.angle != 360) || (min_x < 0 && (node.angle < 0 || node.angle == 360));
 
@@ -1296,11 +1316,11 @@ static Geometry *rotatePolygon(const RotateExtrudeNode& node, const Polygon2d& p
       fill_ring(rings[(j + 1) % 2], o, a, flip_faces);
 
       for (size_t i = 0; i < o.vertices.size(); ++i) {
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(rings[j % 2][i]);
         ps->insert_vertex(rings[(j + 1) % 2][(i + 1) % o.vertices.size()]);
         ps->insert_vertex(rings[j % 2][(i + 1) % o.vertices.size()]);
-        ps->append_poly();
+        ps->append_poly(3);
         ps->insert_vertex(rings[j % 2][i]);
         ps->insert_vertex(rings[(j + 1) % 2][i]);
         ps->insert_vertex(rings[(j + 1) % 2][(i + 1) % o.vertices.size()]);

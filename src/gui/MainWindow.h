@@ -3,6 +3,7 @@
 #include "Editor.h"
 #include "Geometry.h"
 #include "export.h"
+#include "ExportPdfDialog.h"
 #include "memory.h"
 #include "RenderStatistic.h"
 #include "TabManager.h"
@@ -55,6 +56,12 @@ public:
   SourceFile *parsed_file; // Last parse for include list
   std::shared_ptr<AbstractNode> absolute_root_node; // Result of tree evaluation
   std::shared_ptr<AbstractNode> root_node; // Root if the root modifier (!) is used
+#ifdef ENABLE_PYTHON
+  bool python_active;
+  std::string trusted_edit_document_name;
+  std::string untrusted_edit_document_name;
+  bool trust_python_file(const std::string &file, const std::string &content);
+#endif
   Tree tree;
   EditorInterface *activeEditor;
   TabManager *tabManager;
@@ -160,6 +167,7 @@ private slots:
   void clearRecentFiles();
   void actionSave();
   void actionSaveAs();
+  void actionRevokeTrustedFiles();
   void actionSaveACopy();
   void actionReload();
   void actionShowLibraryFolder();
@@ -243,6 +251,7 @@ private slots:
   void actionDisplayCSGProducts();
   bool canExport(unsigned int dim);
   void actionExport(FileFormat format, const char *type_name, const char *suffix, unsigned int dim);
+  void actionExport(FileFormat format, const char *type_name, const char *suffix, unsigned int dim, ExportPdfOptions *options);
   void actionExportSTL();
   void actionExport3MF();
   void actionExportOBJ();
@@ -371,7 +380,9 @@ private:
   QString exportPath(const char *suffix); // look up the last export path and generate one if not found
   int last_parser_error_pos{-1}; // last highlighted error position
   int tabCount = 0;
-
+  paperSizes sizeString2Enum(QString current);
+  paperOrientations orientationsString2Enum(QString current);
+  
 signals:
   void highlightError(int);
   void unhighlightLastError();

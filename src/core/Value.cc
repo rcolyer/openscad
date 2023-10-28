@@ -25,16 +25,12 @@
  */
 
 #include <cassert>
-#include <cmath>
 #include <memory>
 #include <numeric>
 #include <sstream>
-/*Unicode support for string lengths and array accesses*/
-#include <glib.h>
 #include <boost/lexical_cast.hpp>
 
 #include "Value.h"
-#include "Expression.h"
 #include "EvaluationSession.h"
 #include "printutils.h"
 #include "StackCheck.h"
@@ -48,6 +44,7 @@ namespace fs = boost::filesystem;
 const Value Value::undefined;
 const VectorType VectorType::EMPTY(nullptr);
 const RangeType RangeType::EMPTY{0, 0, 0};
+
 
 /* Define values for double-conversion library. */
 #define DC_BUFFER_SIZE (128)
@@ -418,7 +415,7 @@ public:
     try {
       (tostream_visitor(stream))(v);
     } catch (EvaluationException& e) {
-      LOG(message_group::Error, Location::NONE, "", e.what());
+      LOG(message_group::Error, e.what());
       throw;
     }
     return stream.str();
@@ -462,20 +459,6 @@ std::string Value::toEchoStringNoThrow() const
   return ret;
 }
 
-std::string UndefType::toString() const {
-  std::ostringstream stream;
-  if (!reasons->empty()) {
-    auto it = reasons->begin();
-    stream << *it;
-    for (++it; it != reasons->end(); ++it) {
-      stream << "\n\t" << *it;
-    }
-  }
-  // clear reasons so multiple same warnings are not given on the same value
-  reasons->clear();
-  return stream.str();
-}
-
 const UndefType& Value::toUndef() const
 {
   return std::get<UndefType>(this->value);
@@ -484,12 +467,6 @@ const UndefType& Value::toUndef() const
 std::string Value::toUndefString() const
 {
   return std::get<UndefType>(this->value).toString();
-}
-
-std::ostream& operator<<(std::ostream& stream, const UndefType& /*u*/)
-{
-  stream << "undef";
-  return stream;
 }
 
 class chr_visitor
@@ -526,7 +503,7 @@ public:
   {
     const uint32_t steps = v->numValues();
     if (steps >= RangeType::MAX_RANGE_STEPS) {
-      LOG(message_group::Warning, Location::NONE, "", "Bad range parameter in for statement: too many elements (%1$lu).", steps);
+      LOG(message_group::Warning, "Bad range parameter in for statement: too many elements (%1$lu).", steps);
       return "";
     }
 
@@ -719,38 +696,6 @@ bool Value::isUncheckedUndef() const
   return this->type() == Type::UNDEFINED && !std::get<UndefType>(this->value).empty();
 }
 
-Value FunctionType::operator==(const FunctionType& other) const {
-  return this == &other;
-}
-Value FunctionType::operator!=(const FunctionType& other) const {
-  return this != &other;
-}
-Value FunctionType::operator<(const FunctionType& /*other*/) const {
-  return Value::undef("operation undefined (function < function)");
-}
-Value FunctionType::operator>(const FunctionType& /*other*/) const {
-  return Value::undef("operation undefined (function > function)");
-}
-Value FunctionType::operator<=(const FunctionType& /*other*/) const {
-  return Value::undef("operation undefined (function <= function)");
-}
-Value FunctionType::operator>=(const FunctionType& /*other*/) const {
-  return Value::undef("operation undefined (function >= function)");
-}
-
-Value UndefType::operator<(const UndefType& /*other*/) const {
-  return Value::undef("operation undefined (undefined < undefined)");
-}
-Value UndefType::operator>(const UndefType& /*other*/) const {
-  return Value::undef("operation undefined (undefined > undefined)");
-}
-Value UndefType::operator<=(const UndefType& /*other*/) const {
-  return Value::undef("operation undefined (undefined <= undefined)");
-}
-Value UndefType::operator>=(const UndefType& /*other*/) const {
-  return Value::undef("operation undefined (undefined >= undefined)");
-}
-
 Value ObjectType::operator==(const ObjectType& /*other*/) const {
   return Value::undef("operation undefined (object == object)");
 }
@@ -927,6 +872,7 @@ public:
 
   Value operator()(const VectorType& op1, const VectorType& op2) const {
     VectorType sum(op1.evaluation_session());
+    sum.reserve(op1.size());
     // FIXME: should we really truncate to shortest vector here?
     //   Maybe better to either "add zeroes" and return longest
     //   and/or issue an warning/error about length mismatch.
@@ -957,6 +903,7 @@ public:
 
   Value operator()(const VectorType& op1, const VectorType& op2) const {
     VectorType sum(op1.evaluation_session());
+    sum.reserve(op1.size());
     for (size_t i = 0; i < op1.size() && i < op2.size(); ++i) {
       sum.emplace_back(op1[i] - op2[i]);
     }
@@ -973,6 +920,7 @@ Value multvecnum(const VectorType& vecval, const Value& numval)
 {
   // Vector * Number
   VectorType dstv(vecval.evaluation_session());
+  dstv.reserve(vecval.size());
   for (const auto& val : vecval) {
     dstv.emplace_back(val * numval);
   }
@@ -983,6 +931,7 @@ Value multmatvec(const VectorType& matrixvec, const VectorType& vectorvec)
 {
   // Matrix * Vector
   VectorType dstv(matrixvec.evaluation_session());
+  dstv.reserve(matrixvec.size());
   for (size_t i = 0; i < matrixvec.size(); ++i) {
     if (matrixvec[i].type() != Value::Type::VECTOR ||
         matrixvec[i].toVector().size() != vectorvec.size()) {
@@ -1009,20 +958,21 @@ Value multvecmat(const VectorType& vectorvec, const VectorType& matrixvec)
   // Vector * Matrix
   VectorType dstv(matrixvec[0].toVector().evaluation_session());
   size_t firstRowSize = matrixvec[0].toVector().size();
+  dstv.reserve(firstRowSize);
   for (size_t i = 0; i < firstRowSize; ++i) {
     double r_e = 0.0;
     for (size_t j = 0; j < vectorvec.size(); ++j) {
       if (matrixvec[j].type() != Value::Type::VECTOR ||
           matrixvec[j].toVector().size() != firstRowSize) {
-        LOG(message_group::Warning, Location::NONE, "", "Matrix must be rectangular. Problem at row %1$lu", j);
+        LOG(message_group::Warning, "Matrix must be rectangular. Problem at row %1$lu", j);
         return Value::undef(STR("Matrix must be rectangular. Problem at row ", j));
       }
       if (vectorvec[j].type() != Value::Type::NUMBER) {
-        LOG(message_group::Warning, Location::NONE, "", "Vector must contain only numbers. Problem at index %1$lu", j);
+        LOG(message_group::Warning, "Vector must contain only numbers. Problem at index %1$lu", j);
         return Value::undef(STR("Vector must contain only numbers. Problem at index ", j));
       }
       if (matrixvec[j].toVector()[i].type() != Value::Type::NUMBER) {
-        LOG(message_group::Warning, Location::NONE, "", "Matrix must contain only numbers. Problem at row %1$lu, col %2$lu", j, i);
+        LOG(message_group::Warning, "Matrix must contain only numbers. Problem at row %1$lu, col %2$lu", j, i);
         return Value::undef(STR("Matrix must contain only numbers. Problem at row ", j, ", col ", i));
       }
       r_e += vectorvec[j].toDouble() * matrixvec[j].toVector()[i].toDouble();
@@ -1074,6 +1024,7 @@ public:
         if ((*first1).toVector().size() == op2.size()) {
           // Matrix * Matrix
           VectorType dstv(op1.evaluation_session());
+          dstv.reserve(op1.size());
           size_t i = 0;
           for (const auto& srcrow : op1) {
             const auto& srcrowvec = srcrow.toVector();
@@ -1108,12 +1059,14 @@ Value Value::operator/(const Value& v) const
     return this->toDouble() / v.toDouble();
   } else if (this->type() == Type::VECTOR && v.type() == Type::NUMBER) {
     VectorType dstv(this->toVector().evaluation_session());
+    dstv.reserve(this->toVector().size());
     for (const auto& vecval : this->toVector()) {
       dstv.emplace_back(vecval / v);
     }
     return std::move(dstv);
   } else if (this->type() == Type::NUMBER && v.type() == Type::VECTOR) {
     VectorType dstv(v.toVector().evaluation_session());
+    dstv.reserve(v.toVector().size());
     for (const auto& vecval : v.toVector()) {
       dstv.emplace_back(*this / vecval);
     }
@@ -1136,6 +1089,7 @@ Value Value::operator-() const
     return {-this->toDouble()};
   } else if (this->type() == Type::VECTOR) {
     VectorType dstv(this->toVector().evaluation_session());
+    dstv.reserve(this->toVector().size());
     for (const auto& vecval : this->toVector()) {
       dstv.emplace_back(-vecval);
     }
@@ -1162,18 +1116,11 @@ class bracket_visitor
 public:
   Value operator()(const str_utf8_wrapper& str, const double& idx) const {
     const auto i = convert_to_uint32(idx);
-    if (i < str.size()) {
-      // Ensure character (not byte) index is inside the character/glyph array
-      if (glong(i) < str.get_utf8_strlen()) {
-        gchar utf8_of_cp[6] = ""; //A buffer for a single unicode character to be copied into
-        auto ptr = g_utf8_offset_to_pointer(str.c_str(), i);
-        if (ptr) {
-          g_utf8_strncpy(utf8_of_cp, ptr, 1);
-        }
-        return std::string(utf8_of_cp);
-      }
+    auto unichar = str[i];
+    if (unichar.empty()) {
+      return Value::undefined.clone();
     }
-    return Value::undefined.clone();
+    return unichar;
   }
 
   Value operator()(const VectorType& vec, const double& idx) const {
@@ -1213,73 +1160,6 @@ Value Value::operator[](size_t idx) const
   return std::visit(bracket_visitor(), this->value, v.value);
 }
 
-size_t str_utf8_wrapper::iterator::char_len()
-{
-  return g_utf8_next_char(ptr) - ptr;
-}
-
-uint32_t RangeType::numValues() const
-{
-  if (std::isnan(begin_val) || std::isnan(end_val) || std::isnan(step_val)) {
-    return 0;
-  }
-  if (step_val < 0) {
-    if (begin_val < end_val) return 0;
-  } else {
-    if (begin_val > end_val) return 0;
-  }
-  if ((begin_val == end_val) || std::isinf(step_val)) {
-    return 1;
-  }
-  if (std::isinf(begin_val) || std::isinf(end_val) || step_val == 0) {
-    return std::numeric_limits<uint32_t>::max();
-  }
-  // Use nextafter to compensate for possible floating point inaccurary where result is just below a whole number.
-  const uint32_t max = std::numeric_limits<uint32_t>::max();
-  uint32_t num_steps = std::nextafter((end_val - begin_val) / step_val, max);
-  return (num_steps == max) ? max : num_steps + 1;
-}
-
-RangeType::iterator::iterator(const RangeType& range, iter_state state) : range(range), val(range.begin_val), state(state),
-  num_values(range.numValues()), i_step(state == iter_state::RANGE_END ? num_values : 0)
-{
-  if (std::isnan(range.begin_val) || std::isnan(range.end_val) ||
-      std::isnan(range.step_val) || range.step_val == 0) {
-    i_step = num_values;
-  }
-  update_state();
-}
-
-void RangeType::iterator::update_state()
-{
-  if (i_step >= num_values) {
-    state = iter_state::RANGE_END;
-  }
-}
-
-RangeType::iterator::reference RangeType::iterator::operator*()
-{
-  return val;
-}
-
-RangeType::iterator& RangeType::iterator::operator++()
-{
-  val = range.begin_val + range.step_val * ++i_step;
-  update_state();
-  return *this;
-}
-
-bool RangeType::iterator::operator==(const iterator& other) const
-{
-  return (val == other.val || state != iter_state::RANGE_RUNNING) &&
-         state == other.state && range == other.range;
-}
-
-bool RangeType::iterator::operator!=(const iterator& other) const
-{
-  return !(*this == other);
-}
-
 std::ostream& operator<<(std::ostream& stream, const RangeType& r)
 {
   char buffer[DC_BUFFER_SIZE];
@@ -1291,21 +1171,6 @@ std::ostream& operator<<(std::ostream& stream, const RangeType& r)
                 << DoubleConvert(r.begin_value(), buffer, builder, dc) << " : "
                 << DoubleConvert(r.step_value(), buffer, builder, dc) << " : "
                 << DoubleConvert(r.end_value(),   buffer, builder, dc) << "]";
-}
-
-std::ostream& operator<<(std::ostream& stream, const FunctionType& f)
-{
-  stream << "function(";
-  bool first = true;
-  for (const auto& parameter : *(f.getParameters())) {
-    stream << (first ? "" : ", ") << parameter->getName();
-    if (parameter->getExpr()) {
-      stream << " = " << *parameter->getExpr();
-    }
-    first = false;
-  }
-  stream << ") " << *f.getExpr();
-  return stream;
 }
 
 // called by clone()

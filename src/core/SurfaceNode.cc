@@ -26,15 +26,16 @@
 
 #include "module.h"
 #include "ModuleInstantiation.h"
-#include "node.h"
+#include "core/node.h"
 #include "PolySet.h"
 #include "Builtins.h"
 #include "Children.h"
 #include "Parameters.h"
 #include "printutils.h"
-#include "fileutils.h"
+#include "io/fileutils.h"
 #include "handle_dep.h"
 #include "ext/lodepng/lodepng.h"
+#include "SurfaceNode.h"
 
 #include <cstdint>
 #include <sstream>
@@ -50,53 +51,6 @@ using namespace boost::assign; // bring 'operator+=()' into scope
 #include <boost/filesystem.hpp>
 namespace fs = boost::filesystem;
 
-
-struct img_data_t
-{
-public:
-  using storage_type = double; // float could be enough here
-
-  img_data_t() { min_val = 0; height = width = 0; }
-
-  void clear() { min_val = 0; height = width = 0; storage.clear(); }
-
-  void reserve(size_t x) { storage.reserve(x); }
-
-  void resize(size_t x) { storage.resize(x); }
-
-  storage_type& operator[](int x) { return storage[x]; }
-
-  storage_type min_value() { return min_val; } // *std::min_element(storage.begin(), storage.end());
-
-public:
-  unsigned int height; // rows
-  unsigned int width; // columns
-  storage_type min_val;
-  std::vector<storage_type> storage;
-
-};
-
-
-class SurfaceNode : public LeafNode
-{
-public:
-  VISITABLE();
-  SurfaceNode(const ModuleInstantiation *mi) : LeafNode(mi) { }
-  std::string toString() const override;
-  std::string name() const override { return "surface"; }
-
-  Filename filename;
-  bool center{false};
-  bool invert{false};
-  int convexity{1};
-
-  const Geometry *createGeometry() const override;
-private:
-  void convert_image(img_data_t& data, std::vector<uint8_t>& img, unsigned int width, unsigned int height) const;
-  bool is_png(std::vector<uint8_t>& img) const;
-  img_data_t read_dat(std::string filename) const;
-  img_data_t read_png_or_dat(std::string filename) const;
-};
 
 static std::shared_ptr<AbstractNode> builtin_surface(const ModuleInstantiation *inst, Arguments arguments, const Children& children)
 {
@@ -163,12 +117,12 @@ img_data_t SurfaceNode::read_png_or_dat(std::string filename) const
   try{
     ret_val = lodepng::load_file(png, filename);
   } catch (std::bad_alloc& ba) {
-    LOG(message_group::Warning, Location::NONE, "", "bad_alloc caught for '%1$s'.", ba.what());
+    LOG(message_group::Warning, "bad_alloc caught for '%1$s'.", ba.what());
     return data;
   }
 
   if (ret_val == 78) {
-    LOG(message_group::Warning, Location::NONE, "", "The file '%1$s' couldn't be opened.", filename);
+    LOG(message_group::Warning, "The file '%1$s' couldn't be opened.", filename);
     return data;
   }
 
@@ -181,7 +135,7 @@ img_data_t SurfaceNode::read_png_or_dat(std::string filename) const
   std::vector<uint8_t> img;
   auto error = lodepng::decode(img, width, height, png);
   if (error) {
-    LOG(message_group::Warning, Location::NONE, "", "Can't read PNG image '%1$s'", filename);
+    LOG(message_group::Warning, "Can't read PNG image '%1$s'", filename);
     data.clear();
     return data;
   }
@@ -197,7 +151,7 @@ img_data_t SurfaceNode::read_dat(std::string filename) const
   std::ifstream stream(filename.c_str());
 
   if (!stream.good()) {
-    LOG(message_group::Warning, Location::NONE, "", "Can't open DAT file '%1$s'.", filename);
+    LOG(message_group::Warning, "Can't open DAT file '%1$s'.", filename);
     return data;
   }
 
@@ -231,7 +185,7 @@ img_data_t SurfaceNode::read_dat(std::string filename) const
       }
     } catch (const boost::bad_lexical_cast& blc) {
       if (!stream.eof()) {
-        LOG(message_group::Warning, Location::NONE, "", "Illegal value in '%1$s': %2$s", filename, blc.what());
+        LOG(message_group::Warning, "Illegal value in '%1$s': %2$s", filename, blc.what());
       }
       return data;
     }
@@ -280,22 +234,22 @@ const Geometry *SurfaceNode::createGeometry() const
 
       double vx = (v1 + v2 + v3 + v4) / 4;
 
-      p->append_poly();
+      p->append_poly(3);
       p->append_vertex(ox + j - 1, oy + i - 1, v1);
       p->append_vertex(ox + j, oy + i - 1, v2);
       p->append_vertex(ox + j - 0.5, oy + i - 0.5, vx);
 
-      p->append_poly();
+      p->append_poly(3);
       p->append_vertex(ox + j, oy + i - 1, v2);
       p->append_vertex(ox + j, oy + i, v4);
       p->append_vertex(ox + j - 0.5, oy + i - 0.5, vx);
 
-      p->append_poly();
+      p->append_poly(3);
       p->append_vertex(ox + j, oy + i, v4);
       p->append_vertex(ox + j - 1, oy + i, v3);
       p->append_vertex(ox + j - 0.5, oy + i - 0.5, vx);
 
-      p->append_poly();
+      p->append_poly(3);
       p->append_vertex(ox + j - 1, oy + i, v3);
       p->append_vertex(ox + j - 1, oy + i - 1, v1);
       p->append_vertex(ox + j - 0.5, oy + i - 0.5, vx);
@@ -308,13 +262,13 @@ const Geometry *SurfaceNode::createGeometry() const
     double v3 = data[ (columns - 1) + (i - 1) * columns ];
     double v4 = data[ (columns - 1) + (i) * columns ];
 
-    p->append_poly();
+    p->append_poly(4);
     p->append_vertex(ox + 0, oy + i - 1, min_val);
     p->append_vertex(ox + 0, oy + i - 1, v1);
     p->append_vertex(ox + 0, oy + i, v2);
     p->append_vertex(ox + 0, oy + i, min_val);
 
-    p->append_poly();
+    p->append_poly(4);
     p->insert_vertex(ox + columns - 1, oy + i - 1, min_val);
     p->insert_vertex(ox + columns - 1, oy + i - 1, v3);
     p->insert_vertex(ox + columns - 1, oy + i, v4);
@@ -328,13 +282,13 @@ const Geometry *SurfaceNode::createGeometry() const
     double v3 = data[ (i - 1) + (lines - 1) * columns ];
     double v4 = data[ (i) + (lines - 1) * columns ];
 
-    p->append_poly();
+    p->append_poly(4);
     p->insert_vertex(ox + i - 1, oy + 0, min_val);
     p->insert_vertex(ox + i - 1, oy + 0, v1);
     p->insert_vertex(ox + i, oy + 0, v2);
     p->insert_vertex(ox + i, oy + 0, min_val);
 
-    p->append_poly();
+    p->append_poly(4);
     p->append_vertex(ox + i - 1, oy + lines - 1, min_val);
     p->append_vertex(ox + i - 1, oy + lines - 1, v3);
     p->append_vertex(ox + i, oy + lines - 1, v4);
@@ -343,8 +297,7 @@ const Geometry *SurfaceNode::createGeometry() const
 
   // the bottom of the shape (one less than the real minimum value), making it a solid volume
   if (columns > 1 && lines > 1) {
-    p->append_poly();
-    p->polygons.back().reserve(2 * (columns - 1) + 2 * (lines - 1) ); // inelegant, could vertex count be argument to append_poly?  or separate call poly_reserve(x)?
+    p->append_poly(2 * (columns - 1) + 2 * (lines - 1) );
     for (int i = 0; i < columns - 1; ++i)
       p->insert_vertex(ox + i, oy + 0, min_val);
     for (int i = 0; i < lines - 1; ++i)

@@ -131,7 +131,7 @@ PolySet *Polygon2d::tessellate() const
     }
 
   } catch (const CGAL::Precondition_exception& e) {
-    LOG(message_group::None, Location::NONE, "", "CGAL error in Polygon2d::tesselate(): %1$s", e.what());
+    LOG("CGAL error in Polygon2d::tesselate(): %1$s", e.what());
     return nullptr;
   }
 
@@ -140,7 +140,7 @@ PolySet *Polygon2d::tessellate() const
   mark_domains(cdt);
   for (auto fit = cdt.finite_faces_begin(); fit != cdt.finite_faces_end(); ++fit) {
     if (fit->info().in_domain()) {
-      polyset->append_poly();
+      polyset->append_poly(3);
       for (int i = 0; i < 3; ++i) {
         polyset->append_vertex(fit->vertex(i)->point()[0],
                                fit->vertex(i)->point()[1],

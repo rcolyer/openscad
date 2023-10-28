@@ -19,11 +19,11 @@ static void setupCamera(Camera& cam, const BoundingBox& bbox)
 bool export_png(const shared_ptr<const Geometry>& root_geom, const ViewOptions& options, Camera& camera, std::ostream& output)
 {
   PRINTD("export_png geom");
-  OffscreenView *glview;
+  std::unique_ptr<OffscreenView> glview;
   try {
-    glview = new OffscreenView(camera.pixel_width, camera.pixel_height);
-  } catch (int error) {
-    fprintf(stderr, "Can't create OpenGL OffscreenView. Code: %i.\n", error);
+    glview = std::make_unique<OffscreenView>(camera.pixel_width, camera.pixel_height);
+  } catch (const OffscreenViewException &ex) {
+    fprintf(stderr, "Can't create OffscreenView: %s.\n", ex.what());
     return false;
   }
   CGALRenderer cgalRenderer(root_geom);
@@ -59,8 +59,8 @@ std::unique_ptr<OffscreenView> prepare_preview(Tree& tree, const ViewOptions& op
   std::unique_ptr<OffscreenView> glview;
   try {
     glview = std::make_unique<OffscreenView>(camera.pixel_width, camera.pixel_height);
-  } catch (int error) {
-    fprintf(stderr, "Can't create OpenGL OffscreenView. Code: %i.\n", error);
+  } catch (const OffscreenViewException &ex) {
+    LOG("Can't create OffscreenView: %1$s.", ex.what());
     return nullptr;
   }
 

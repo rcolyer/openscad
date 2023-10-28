@@ -132,12 +132,12 @@ bool Renderer::getColor(Renderer::ColorMode colormode, Color4f& col) const
 
 std::string Renderer::loadShaderSource(const std::string& name) {
   std::string shaderPath = (PlatformUtils::resourcePath("shaders") / name).string();
-  std::stringstream buffer;
+  std::ostringstream buffer;
   std::ifstream f(shaderPath);
   if (f.is_open()) {
     buffer << f.rdbuf();
   } else {
-    LOG(message_group::UI_Error, Location::NONE, "", "Cannot open shader source file: '%1$s'", shaderPath);
+    LOG(message_group::UI_Error, "Cannot open shader source file: '%1$s'", shaderPath);
   }
   return buffer.str();
 }
